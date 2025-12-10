@@ -2,6 +2,11 @@
 import socket, ssl, sys, urllib.parse, tkinter, tkinter.font
 import threading  # for timers and task scheduling
 import ctypes  # needed for Skia/SDL pointer handling
+import argparse
+import logging
+
+# Configure logging
+logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 import time
 import email.utils
 import math
@@ -269,15 +274,36 @@ COOKIE_JAR: dict[str, dict[str, tuple[str, dict[str, str]]]] = {}
 # ================= Networking =================
 class URL:
     def __init__(self, url):
-        self.scheme, rest = url.split("://", 1)
-        assert self.scheme in ["http", "https"]
-        if "/" not in rest: rest += "/"
-        self.host, path = rest.split("/", 1)
-        self.path = "/" + path
-        self.port = 80 if self.scheme == "http" else 443
-        if ":" in self.host:
-            self.host, p = self.host.split(":", 1)
-            self.port = int(p)
+        try:
+            self.scheme, rest = url.split("://", 1)
+            assert self.scheme in ["http", "https"]
+            if "/" not in rest: rest += "/"
+            self.host, path = rest.split("/", 1)
+            self.path = "/" + path
+            self.port = 80 if self.scheme == "http" else 443
+            if ":" in self.host:
+                self.host, p = self.host.split(":", 1)
+                self.port = int(p)
+        except Exception:
+            # Fallback for malformed or complex URLs
+            try:
+                parsed = urllib.parse.urlparse(url)
+                if parsed.scheme not in ["http", "https"]:
+                    # Default to http if no scheme
+                    if not parsed.scheme and "." in url:
+                         parsed = urllib.parse.urlparse("http://" + url)
+                    else:
+                         raise ValueError("Invalid scheme")
+                self.scheme = parsed.scheme
+                self.host = parsed.hostname
+                self.port = parsed.port or (80 if self.scheme == "http" else 443)
+                self.path = parsed.path or "/"
+                if parsed.query:
+                    self.path += "?" + parsed.query
+            except Exception as e:
+                logging.error(f"URL parsing failed for '{url}': {e}")
+                # Raise to let caller handle invalid URL
+                raise ValueError(f"Invalid URL: {url}")
 
     def origin(self) -> str:
         """Return the origin (scheme + host + port) of this URL."""
@@ -292,6 +318,8 @@ class URL:
         """
         # Connect to server
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP)
+        # 3. Add timeout to prevent hangs
+        s.settimeout(10.0)
         s.connect((self.host, self.port))
         if self.scheme == "https":
             ctx = ssl.create_default_context()
@@ -4217,18 +4245,32 @@ class Browser:
 if __name__ == "__main__":
     import sys
 
+    parser = argparse.ArgumentParser(description="A toy web browser.")
+    parser.add_argument("url", nargs="?", default="https://example.org", help="URL to load")
+    parser.add_argument("--tk", "--use-tk", action="store_true", help="Force Tkinter backend")
+    parser.add_argument("--width", type=int, default=800, help="Window width")
+    parser.add_argument("--height", type=int, default=600, help="Window height")
+    parser.add_argument("--dark-mode", action="store_true", help="Start in dark mode")
+
+    args = parser.parse_args()
+
     # Optional: force Tk fallback for testing with --tk / --use-tk
-    force_tk = any(a in ("--tk", "--use-tk") for a in sys.argv)
-    if force_tk:
+    if args.tk:
         try:
             SKIA_OK = False  # override Skia availability
         except NameError:
             pass
-        # remove the flag from argv
-        sys.argv = [a for a in sys.argv if a not in ("--tk", "--use-tk")]
 
-    url = sys.argv[1] if len(sys.argv) > 1 else "https://example.org"
+    # Update globals if desired, or set on Browser.
+    # Since WIDTH/HEIGHT are globals in this file, we update them here if that's safe.
+    # However, Python globals across modules or late binding might be tricky.
+    # For now, we'll just update the globals which are used in Browser.__init__
+    WIDTH = args.width
+    HEIGHT = args.height
 
     browser = Browser()
-    browser.run(url)  # will choose Skia mainloop if available, else Tk
+    if args.dark_mode:
+        browser.dark_mode = True
+
+    browser.run(args.url)  # will choose Skia mainloop if available, else Tk
 
